@@ -1,17 +1,26 @@
+# Custom Suricata rules. Local SIDs use the 1000000+ range (below that is reserved).
+# HTTP rules inspect normalised HTTP buffers (http.uri, http.request_body) instead of the
+# whole stream, so words like "or"/"select" in ordinary traffic do not trigger them.
+
 # Web Attacks
-alert http $EXTERNAL_NET any -> $HTTP_SERVERS any (msg:"IDS: SQL Injection Attempt (UNION SELECT)"; flow:established,to_server; content:"union"; nocase; content:"select"; nocase; sid:1000001; rev:1;)
-alert http $EXTERNAL_NET any -> $HTTP_SERVERS any (msg:"IDS: SQL Injection Attempt (OR 1=1)"; flow:established,to_server; content:"or"; nocase; content:"1=1"; sid:1000002; rev:1;)
-alert http $EXTERNAL_NET any -> $HTTP_SERVERS any (msg:"IDS: XSS Attempt Detected"; flow:established,to_server; content:"<script>"; nocase; sid:1000003; rev:1;)
+alert http $EXTERNAL_NET any -> $HTTP_SERVERS any (msg:"IDS: SQL Injection Attempt (UNION SELECT) in URI"; flow:established,to_server; http.uri; content:"union"; nocase; pcre:"/union(\s|\+|\/\*.*?\*\/)+(all(\s|\+)+)?select/i"; classtype:web-application-attack; sid:1000001; rev:2;)
+alert http $EXTERNAL_NET any -> $HTTP_SERVERS any (msg:"IDS: SQL Injection Attempt (Tautology OR 1=1) in URI"; flow:established,to_server; http.uri; content:"or"; nocase; pcre:"/[\x27\x22\)\s\+]\s*or(\s|\+)+[\x27\x22]?(\w+)[\x27\x22]?(\s|\+)*=(\s|\+)*[\x27\x22]?\2\b/i"; classtype:web-application-attack; sid:1000002; rev:2;)
+alert http $EXTERNAL_NET any -> $HTTP_SERVERS any (msg:"IDS: XSS Attempt (script tag) in URI"; flow:established,to_server; http.uri; content:"<script"; nocase; classtype:web-application-attack; sid:1000003; rev:2;)
+alert http $EXTERNAL_NET any -> $HTTP_SERVERS any (msg:"IDS: SQL Injection Attempt (UNION SELECT) in POST body"; flow:established,to_server; http.request_body; content:"union"; nocase; pcre:"/union(\s|\+|\/\*.*?\*\/)+(all(\s|\+)+)?select/i"; classtype:web-application-attack; sid:1000011; rev:1;)
+alert http $EXTERNAL_NET any -> $HTTP_SERVERS any (msg:"IDS: SQL Injection Attempt (Tautology OR 1=1) in POST body"; flow:established,to_server; http.request_body; content:"or"; nocase; pcre:"/[\x27\x22\)\s\+]\s*or(\s|\+)+[\x27\x22]?(\w+)[\x27\x22]?(\s|\+)*=(\s|\+)*[\x27\x22]?\2\b/i"; classtype:web-application-attack; sid:1000012; rev:1;)
+alert http $EXTERNAL_NET any -> $HTTP_SERVERS any (msg:"IDS: XSS Attempt (event handler or javascript: URI) in URI"; flow:established,to_server; http.uri; pcre:"/(<[^>]+\son[a-z]+\s*=|javascript\s*:)/i"; classtype:web-application-attack; sid:1000013; rev:1;)
+alert http $EXTERNAL_NET any -> $HTTP_SERVERS any (msg:"IDS: Directory Traversal Attempt"; flow:established,to_server; http.uri.raw; pcre:"/(\.\.|%2e%2e|%252e%252e)(\/|\\|%2f|%5c|%252f|%255c)/i"; classtype:web-application-attack; sid:1000014; rev:1;)
 
-# Scanning
-alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: Nmap NULL Scan Detected"; flags:0; ack:0; sid:1000004; rev:1;)
-alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: Nmap XMAS Scan Detected"; flags:FPU; sid:1000005; rev:1;)
-alert icmp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: ICMP Ping Sweep Detected"; itype:8; threshold:type threshold, track by_src, count 10, seconds 10; sid:1000006; rev:1;)
+# Scanning (limit: one alert per source per minute instead of one per probe packet)
+alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: Nmap NULL Scan Detected"; flow:stateless; flags:0; ack:0; threshold:type limit, track by_src, count 1, seconds 60; classtype:attempted-recon; sid:1000004; rev:2;)
+alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: Nmap XMAS Scan Detected"; flow:stateless; flags:FPU,12; threshold:type limit, track by_src, count 1, seconds 60; classtype:attempted-recon; sid:1000005; rev:2;)
+alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: Nmap FIN Scan Detected"; flow:stateless; flags:F,12; ack:0; threshold:type limit, track by_src, count 1, seconds 60; classtype:attempted-recon; sid:1000015; rev:1;)
+alert icmp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: ICMP Ping Sweep Detected"; itype:8; threshold:type both, track by_src, count 10, seconds 10; classtype:attempted-recon; sid:1000006; rev:2;)
 
-# Access Attempts
-alert tcp $EXTERNAL_NET any -> $HOME_NET 22 (msg:"IDS: Potential SSH Brute Force"; flow:to_server; flags:S; threshold:type threshold, track by_src, count 5, seconds 60; sid:1000007; rev:1;)
-alert tcp $HOME_NET 21 -> $EXTERNAL_NET any (msg:"IDS: FTP Brute Force Attempt (Failed Login)"; flow:from_server,established; content:"530 Login incorrect"; sid:1000008; rev:1;)
+# Access Attempts (type both: alert once per window after the count is reached)
+alert tcp $EXTERNAL_NET any -> $HOME_NET 22 (msg:"IDS: Potential SSH Brute Force"; flow:to_server; flags:S,12; threshold:type both, track by_src, count 5, seconds 60; classtype:attempted-admin; sid:1000007; rev:2;)
+alert tcp $HOME_NET 21 -> $EXTERNAL_NET any (msg:"IDS: FTP Brute Force (5+ failed logins)"; flow:from_server,established; content:"530 "; depth:4; threshold:type both, track by_dst, count 5, seconds 60; classtype:attempted-admin; sid:1000008; rev:2;)
 
 # Post-Exploitation
-alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: Sensitive File Access (/etc/passwd)"; flow:established,to_server; content:"/etc/passwd"; sid:1000009; rev:1;)
-alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: Post-Exploitation Command (whoami)"; flow:established,to_server; content:"whoami"; nocase; sid:100010; rev:1;)
+alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: Sensitive File Access (/etc/passwd)"; flow:established,to_server; content:"/etc/passwd"; classtype:attempted-recon; sid:1000009; rev:2;)
+alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"IDS: Post-Exploitation Command (whoami)"; flow:established,to_server; content:"whoami"; nocase; classtype:attempted-admin; sid:1000010; rev:2;)
